@@ -16,6 +16,14 @@ x-api-env: &api-env
   JWT_SECRET: ${JWT_SECRET:-prototype-dev-secret}
   DEFAULT_TENANT_ID: ${DEFAULT_TENANT_ID:-demo-maldives}
 
+x-livekit-env: &livekit-env
+  VIDEO_PROVIDER: ${VIDEO_PROVIDER:-livekit}
+  LIVEKIT_API_KEY: ${LIVEKIT_API_KEY:-devkey}
+  LIVEKIT_API_SECRET: ${LIVEKIT_API_SECRET:-secret}
+  LIVEKIT_PUBLIC_URL: ${LIVEKIT_PUBLIC_URL:-ws://localhost:7880}
+  SIGNALING_URL: ${LIVEKIT_PUBLIC_URL:-ws://localhost:7880}
+  LIVEKIT_TURN_CONFIGURED: ${LIVEKIT_TURN_CONFIGURED:-true}
+
 x-bff-env: &bff-env
   <<: *api-env
   IDENTITY_SERVICE_URL: http://identity-service:4001
@@ -35,6 +43,20 @@ x-api-health: &api-health
   start_period: 25s
 
 services:
+  livekit:
+    image: livekit/livekit-server:latest
+    container_name: medisphere-prototype-livekit
+    ports:
+      - "${LIVEKIT_HOST_PORT:-7880}:7880"
+      - "${LIVEKIT_TCP_PORT:-7881}:7881"
+      - "${LIVEKIT_UDP_PORT:-7882}:7882/udp"
+    volumes:
+      - ./livekit.yaml:/etc/livekit.yaml
+    command: --config /etc/livekit.yaml
+    restart: unless-stopped
+    networks:
+      - medisphere
+
   postgres:
     image: postgres:16-alpine
     container_name: medisphere-prototype-db
@@ -133,6 +155,7 @@ services:
     build: *api-build
     environment:
       <<: *api-env
+      <<: *livekit-env
     command:
       ["uvicorn", "services.consultation_service.app:app", "--host", "0.0.0.0", "--port", "4005"]
     ports:

@@ -436,6 +436,16 @@ async def book_appointment(payload: dict, token: str = Depends(_token)):
     )
 
 
+@app.get("/api/v1/consultations/video-config")
+async def consultation_video_config(token: str = Depends(_token)):
+    return await service_fetch(
+        settings.consultation_service_url,
+        "/api/v1/consultations/video-config",
+        token=token,
+        tenant_id=settings.default_tenant_id,
+    )
+
+
 @app.post("/api/v1/consultations")
 async def start_consultation(payload: dict, token: str = Depends(_token)):
     return await service_fetch(
@@ -453,6 +463,17 @@ async def join_consultation(consultation_id: str, token: str = Depends(_token)):
     return await service_fetch(
         settings.consultation_service_url,
         f"/api/v1/consultations/{consultation_id}/join",
+        method="POST",
+        token=token,
+        tenant_id=settings.default_tenant_id,
+    )
+
+
+@app.post("/api/v1/consultations/{consultation_id}/livekit-token")
+async def refresh_livekit_token(consultation_id: str, token: str = Depends(_token)):
+    return await service_fetch(
+        settings.consultation_service_url,
+        f"/api/v1/consultations/{consultation_id}/livekit-token",
         method="POST",
         token=token,
         tenant_id=settings.default_tenant_id,
