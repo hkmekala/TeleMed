@@ -1,40 +1,45 @@
-# LiveKit video consultation (backend)
+# LiveKit video consultation
 
-Backend-only integration on branch `feat/video_consultation_service`. **No UI files were changed.**
+Real-time video (LiveKit) and speech notes (Whisper) are integrated in patient and doctor consult steps.
 
 ## Components
 
 | Piece | Location |
 |-------|----------|
-| Token + config helpers | `medisphere/livekit_video.py` |
+| Token + config | `medisphere/livekit_video.py` |
+| Transcript + Whisper | `medisphere/consultation_transcript.py`, `consultation_transcribe.py`, `consultation_summary.py` |
 | Consultation API | `services/consultation_service/app.py` |
 | BFF proxies | `bff/patient_bff`, `bff/doctor_bff` |
+| Patient UI | `apps/patient-web/src/components/video/`, `steps/StepConsult.tsx` |
+| Doctor UI | `apps/doctor-web/src/components/video/`, `steps/StepConsult.tsx` |
 | LiveKit server | `deploy/docker-compose.yml` service `livekit` |
 | Dev keys | `deploy/livekit.yaml` (`devkey` / `secret`) |
 
-## API (additive fields)
+## API
 
-Existing endpoints unchanged in shape. Responses now **add** when `VIDEO_PROVIDER=livekit`:
+### Video (start / join responses)
+
+When `VIDEO_PROVIDER=livekit` and keys are set:
 
 | Field | Description |
 |-------|-------------|
-| `livekitEnabled` | `true` when API key/secret set |
-| `livekitUrl` | Browser WebSocket URL (e.g. `ws://localhost:7880`) |
+| `livekitEnabled` | `true` when configured |
+| `livekitUrl` | WebSocket URL (e.g. `ws://localhost:7880`) |
 | `livekitToken` | JWT for `@livekit/components-react` |
-| `livekitRoom` | Room name `consult-{appointmentId}` |
-| `participantIdentity` | Stable identity from JWT auth |
+| `livekitRoom` | `consult-{appointmentId}` |
+| `participantIdentity` | From JWT (`patient-…` / `doctor-…`) |
 | `participantName` | Display name |
 
-Legacy fields kept: `consultationId`, `roomId`, `joinToken`, `signalingUrl`, `status`.
-
-### New endpoints
+### Speech notes
 
 | Method | Path | Purpose |
 |--------|------|---------|
-| GET | `/api/v1/consultations/video-config` | SDK config (no secrets) |
-| POST | `/api/v1/consultations/{id}/livekit-token` | Refresh JWT mid-call |
+| POST | `.../segments` | Manual note line |
+| POST | `.../transcribe-audio` | WebM chunk → Whisper |
+| POST | `.../finalize-transcript` | Merge segments + AI/rule summary |
+| GET | `.../transcript` | Transcript + summary |
 
-Proxied through patient BFF (`:4100`) and doctor BFF (`:4101`) at the same paths.
+Proxied on patient BFF (`:4100`) and doctor BFF (`:4101`).
 
 ## Run locally
 
@@ -42,17 +47,40 @@ Proxied through patient BFF (`:4100`) and doctor BFF (`:4101`) at the same paths
 # From prototype/
 docker compose -f deploy/docker-compose.yml up livekit -d
 copy deploy\.env.example deploy\.env
-# Add LIVEKIT_* vars to .env for host-run services
+
+# Install portal deps (once per app)
+cd apps\patient-web; npm install
+cd ..\doctor-web; npm install
+
+# Backends + LiveKit
 python scripts/run_all.py
+
+# Terminals: patient :5173, doctor :5174
+.\scripts\dev_web.ps1
+.\scripts\dev_doctor_web.ps1
 ```
 
-## Wire UI later (permission required)
+First transcription request downloads the Whisper model (~150MB) inside the consultation-service container.
 
-When ready, connect existing consult screens to:
+## Environment
 
-- `livekitUrl` + `livekitToken` from start/join response
-- `@livekit/components-react` `LiveKitRoom` (no UI layout changes required if placeholder is replaced in-place)
+| Variable | Default | Purpose |
+|----------|---------|---------|
+| `VIDEO_PROVIDER` | `livekit` | Set `mock` to disable tokens |
+| `LIVEKIT_API_KEY` / `SECRET` | `devkey` / `secret` | JWT signing |
+| `LIVEKIT_PUBLIC_URL` | `ws://localhost:7880` | Browser URL |
+| `TRANSCRIPTION_ENABLED` | `true` | Disable Whisper endpoints |
+| `WHISPER_MODEL_ENGLISH` | `base.en` | English model |
+| `WHISPER_MODEL_MULTILINGUAL` | `small` | Hindi, etc. |
+| `GEMINI_API_KEY` | (optional) | AI summaries |
 
-## Disable LiveKit (mock mode)
+## Test
 
-Set `VIDEO_PROVIDER=mock` — API behaves as before without `livekitToken`.
+1. Book/join an appointment in patient portal.
+2. Open consult in **two browsers** (patient + doctor) or two profiles.
+3. Allow camera/mic; speak for 8+ seconds — notes panel should update.
+4. End call — notes saved to consultation; doctor prescribe step uses merged notes.
+
+## Disable LiveKit (mock placeholder)
+
+Set `VIDEO_PROVIDER=mock` — UI shows placeholder box without WebRTC.

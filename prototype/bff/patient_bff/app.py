@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 
-from fastapi import Depends, FastAPI, Header, HTTPException
+from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, UploadFile
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 import httpx
@@ -10,7 +10,7 @@ import httpx
 from medisphere.app_factory import create_app
 from medisphere.auth import decode_token, sign_token
 from medisphere.config import get_settings
-from medisphere.http_client import service_fetch
+from medisphere.http_client import service_fetch, service_fetch_multipart
 from medisphere.care_linking import (
     latest_consultation_by_appointment,
     latest_prescription_by_appointment,
@@ -489,6 +489,66 @@ async def complete_consultation(
         f"/api/v1/consultations/{consultation_id}/complete",
         method="POST",
         json=payload or {},
+        token=token,
+        tenant_id=settings.default_tenant_id,
+    )
+
+
+@app.post("/api/v1/consultations/{consultation_id}/segments")
+async def consultation_add_segment(
+    consultation_id: str, payload: dict, token: str = Depends(_token)
+):
+    return await service_fetch(
+        settings.consultation_service_url,
+        f"/api/v1/consultations/{consultation_id}/segments",
+        method="POST",
+        json=payload,
+        token=token,
+        tenant_id=settings.default_tenant_id,
+    )
+
+
+@app.post("/api/v1/consultations/{consultation_id}/transcribe-audio")
+async def consultation_transcribe_audio(
+    consultation_id: str,
+    token: str = Depends(_token),
+    audio: UploadFile = File(...),
+    speaker: str = Form("Unknown"),
+    speakerRole: str = Form("patient"),
+    language: str = Form("en-US"),
+):
+    content = await audio.read()
+    return await service_fetch_multipart(
+        settings.consultation_service_url,
+        f"/api/v1/consultations/{consultation_id}/transcribe-audio",
+        token=token,
+        tenant_id=settings.default_tenant_id,
+        files={"audio": (audio.filename or "chunk.webm", content, audio.content_type or "audio/webm")},
+        data={"speaker": speaker, "speakerRole": speakerRole, "language": language},
+    )
+
+
+@app.post("/api/v1/consultations/{consultation_id}/finalize-transcript")
+async def consultation_finalize_transcript(
+    consultation_id: str, payload: dict | None = None, token: str = Depends(_token)
+):
+    return await service_fetch(
+        settings.consultation_service_url,
+        f"/api/v1/consultations/{consultation_id}/finalize-transcript",
+        method="POST",
+        json=payload or {},
+        token=token,
+        tenant_id=settings.default_tenant_id,
+    )
+
+
+@app.get("/api/v1/consultations/{consultation_id}/transcript")
+async def consultation_get_transcript(
+    consultation_id: str, token: str = Depends(_token)
+):
+    return await service_fetch(
+        settings.consultation_service_url,
+        f"/api/v1/consultations/{consultation_id}/transcript",
         token=token,
         tenant_id=settings.default_tenant_id,
     )

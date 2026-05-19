@@ -1,25 +1,30 @@
 import { useState } from "react";
-import { api } from "../api";
+import { api, type ConsultationVideoJoin } from "../api";
 import { AppointmentId } from "../components/AppointmentId";
+import ConsultVideoSession from "../components/video/ConsultVideoSession";
 import { useApp } from "../context/AppContext";
 
 export function StepConsult() {
   const { token, journey, setStep, updateJourney, setError, clearError, error } = useApp();
-  const [roomId, setRoomId] = useState<string | null>(null);
+  const [join, setJoin] = useState<ConsultationVideoJoin | null>(null);
   const [consultationId, setConsultationId] = useState<string | null>(null);
-  const [phase, setPhase] = useState<"idle" | "live" | "done">("idle");
+  const [phase, setPhase] = useState<"idle" | "live">("idle");
   const [busy, setBusy] = useState(false);
+  const [patientName, setPatientName] = useState("Patient");
 
   async function start() {
     if (!token || !journey.appointmentId) return;
     clearError();
     setBusy(true);
     try {
+      const profile = await api.getPatientMe(token).catch(() => null);
+      if (profile?.fullName) setPatientName(profile.fullName);
+
       const created = await api.startConsultation(token, journey.appointmentId);
-      setConsultationId(created.consultationId);
-      setRoomId(created.roomId);
-      await api.joinConsultation(token, created.consultationId);
-      updateJourney({ consultationId: created.consultationId });
+      const joined = await api.joinConsultation(token, created.consultationId);
+      setConsultationId(joined.consultationId);
+      setJoin(joined);
+      updateJourney({ consultationId: joined.consultationId });
       setPhase("live");
     } catch (e) {
       setError(e instanceof Error ? e.message : "Could not start consultation");
@@ -28,12 +33,11 @@ export function StepConsult() {
     }
   }
 
-  async function endCall() {
+  async function endCall(notes: string) {
     if (!token || !consultationId) return;
     setBusy(true);
     try {
-      await api.completeConsultation(token, consultationId);
-      setPhase("done");
+      await api.completeConsultation(token, consultationId, notes);
       setStep("prescription");
     } catch (e) {
       setError(e instanceof Error ? e.message : "Could not complete consultation");
@@ -43,9 +47,9 @@ export function StepConsult() {
   }
 
   return (
-    <section className="card">
+    <section className="card consult-step">
       <h2>Video consultation</h2>
-      <p className="sub">Secure WebRTC session (prototype UI — TURN-ready backend).</p>
+      <p className="sub">LiveKit video with automatic speech notes (Whisper).</p>
       <AppointmentId id={journey.appointmentId} />
       {error ? <p className="alert">{error}</p> : null}
       {phase === "idle" && (
@@ -53,18 +57,20 @@ export function StepConsult() {
           Join consultation room
         </button>
       )}
-      {phase === "live" && (
-        <>
-          <div className="video-mock">
-            Live consult · Room {roomId?.slice(0, 8)}…
-            <br />
-            <small>Audio-only fallback available</small>
-          </div>
-          <button type="button" className="btn btn-primary" disabled={busy} onClick={endCall}>
-            End call & get prescription
-          </button>
-        </>
-      )}
+      {phase === "live" && join && consultationId && token ? (
+        <ConsultVideoSession
+          authToken={token}
+          consultationId={consultationId}
+          join={join}
+          role="patient"
+          displayName={join.participantName || patientName}
+          patientName={patientName}
+          doctorName="Doctor"
+          onEndCall={endCall}
+          endCallLabel="End call & get prescription"
+          busy={busy}
+        />
+      ) : null}
     </section>
   );
 }

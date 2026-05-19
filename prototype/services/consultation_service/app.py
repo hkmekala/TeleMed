@@ -3,11 +3,21 @@ from __future__ import annotations
 from contextlib import asynccontextmanager
 from uuid import uuid4
 
-from fastapi import Depends, FastAPI, HTTPException
+from fastapi import Depends, FastAPI, File, Form, HTTPException, UploadFile
 from pydantic import BaseModel
 
 from medisphere.app_factory import create_app
 from medisphere.auth import require_auth, require_roles
+from medisphere.consultation_transcribe import (
+    is_model_loading,
+    is_transcription_enabled,
+    transcribe_audio_buffer,
+)
+from medisphere.consultation_transcript import (
+    append_segment,
+    finalize_consultation_transcript,
+    list_segments,
+)
 from medisphere.db import close_pool, get_pool, run_migrations
 from medisphere.livekit_video import (
     consultation_video_payload,
@@ -34,6 +44,24 @@ CREATE TABLE IF NOT EXISTS consultations (
   completed_at TIMESTAMPTZ,
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
+
+ALTER TABLE consultations ADD COLUMN IF NOT EXISTS transcript_text TEXT;
+ALTER TABLE consultations ADD COLUMN IF NOT EXISTS transcript_summary JSONB;
+
+CREATE TABLE IF NOT EXISTS consultation_segments (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  consultation_id UUID NOT NULL,
+  tenant_id TEXT NOT NULL,
+  speaker TEXT NOT NULL,
+  speaker_role TEXT NOT NULL DEFAULT 'unknown',
+  text TEXT NOT NULL,
+  language TEXT NOT NULL DEFAULT 'en-US',
+  source TEXT NOT NULL DEFAULT 'manual',
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_consultation_segments_consultation
+  ON consultation_segments (consultation_id, created_at);
 """
 
 
@@ -53,6 +81,21 @@ class ConsultationCreate(BaseModel):
 
 class ConsultationComplete(BaseModel):
     notes: str | None = None
+
+
+class TranscriptSegmentBody(BaseModel):
+    speaker: str | None = None
+    speakerRole: str | None = None
+    text: str
+    language: str | None = "en-US"
+    source: str | None = "manual"
+
+
+class FinalizeTranscriptBody(BaseModel):
+    doctorName: str | None = None
+    patientName: str | None = None
+    language: str | None = "en-US"
+    manualNotes: str | None = None
 
 
 def _response(
@@ -203,6 +246,133 @@ async def refresh_livekit_token(
         "livekitRoom": room,
         "participantIdentity": identity,
         "participantName": display,
+    }
+
+
+async def _require_consultation(consultation_id: str, tenant_id: str) -> dict:
+    pool = await get_pool()
+    row = await pool.fetchrow(
+        "SELECT * FROM consultations WHERE id = $1::uuid AND tenant_id = $2",
+        consultation_id,
+        tenant_id,
+    )
+    if not row:
+        raise HTTPException(404, "Not found")
+    return dict(row)
+
+
+@app.post("/api/v1/consultations/{consultation_id}/segments")
+async def add_transcript_segment(
+    consultation_id: str,
+    body: TranscriptSegmentBody,
+    auth: dict = Depends(require_auth),
+):
+    if not body.text.strip():
+        raise HTTPException(400, "text is required")
+    await _require_consultation(consultation_id, auth["tenantId"])
+    segment = await append_segment(
+        consultation_id,
+        auth["tenantId"],
+        speaker=body.speaker or "Unknown",
+        speaker_role=body.speakerRole or "unknown",
+        text=body.text.strip(),
+        language=body.language or "en-US",
+        source=body.source or "manual",
+    )
+    return {"ok": True, "segmentId": segment["id"]}
+
+
+@app.post("/api/v1/consultations/{consultation_id}/transcribe-audio")
+async def transcribe_consultation_audio(
+    consultation_id: str,
+    auth: dict = Depends(require_auth),
+    audio: UploadFile = File(...),
+    speaker: str = Form("Unknown"),
+    speakerRole: str = Form("unknown"),
+    language: str = Form("en-US"),
+):
+    await _require_consultation(consultation_id, auth["tenantId"])
+
+    if not is_transcription_enabled():
+        raise HTTPException(503, "Transcription is disabled on this server.")
+
+    if is_model_loading():
+        raise HTTPException(
+            503,
+            detail="Speech model is loading. Retry in a few seconds.",
+            headers={"Retry-After": "10"},
+        )
+
+    data = await audio.read()
+    if not data:
+        raise HTTPException(400, "audio file is required")
+
+    try:
+        result = await transcribe_audio_buffer(data, language)
+    except Exception as exc:
+        raise HTTPException(500, f"Failed to transcribe audio: {exc}") from exc
+
+    if result.get("loading"):
+        raise HTTPException(
+            503,
+            detail="Speech model is loading. Retry in a few seconds.",
+            headers={"Retry-After": "10"},
+        )
+
+    text = (result.get("text") or "").strip()
+    if not text:
+        return {
+            "ok": True,
+            "text": "",
+            "saved": False,
+            "debug": result.get("debug"),
+        }
+
+    role = speakerRole if speakerRole in ("doctor", "patient") else (
+        "patient" if auth.get("patientId") else "doctor" if auth.get("practitionerId") else "unknown"
+    )
+    segment = await append_segment(
+        consultation_id,
+        auth["tenantId"],
+        speaker=speaker,
+        speaker_role=role,
+        text=text,
+        language=language,
+        source="call-audio",
+    )
+    return {"ok": True, "text": text, "saved": True, "segmentId": segment["id"]}
+
+
+@app.post("/api/v1/consultations/{consultation_id}/finalize-transcript")
+async def finalize_transcript(
+    consultation_id: str,
+    body: FinalizeTranscriptBody | None = None,
+    auth: dict = Depends(require_auth),
+):
+    row = await _require_consultation(consultation_id, auth["tenantId"])
+    meta = {
+        "doctorName": (body.doctorName if body else None) or "Doctor",
+        "patientName": (body.patientName if body else None) or "Patient",
+        "language": (body.language if body else None) or "en-US",
+        "manualNotes": body.manualNotes if body else None,
+        "appointmentId": str(row["appointment_id"]),
+    }
+    return await finalize_consultation_transcript(
+        consultation_id, auth["tenantId"], meta
+    )
+
+
+@app.get("/api/v1/consultations/{consultation_id}/transcript")
+async def get_transcript(consultation_id: str, auth: dict = Depends(require_auth)):
+    row = await _require_consultation(consultation_id, auth["tenantId"])
+    segments = await list_segments(consultation_id, auth["tenantId"])
+    return {
+        "consultationId": consultation_id,
+        "appointmentId": str(row["appointment_id"]),
+        "transcript": row.get("transcript_text") or "",
+        "summary": row.get("transcript_summary"),
+        "segments": segments,
+        "segmentCount": len(segments),
     }
 
 
@@ -369,4 +539,6 @@ async def get_consultation(consultation_id: str, auth: dict = Depends(require_au
         "status": row["status"],
         "roomId": row["room_id"],
         "notes": row["notes"],
+        "transcript": row.get("transcript_text"),
+        "summary": row.get("transcript_summary"),
     }

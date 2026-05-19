@@ -225,19 +225,107 @@ export const api = {
         endAt: slot.endAt,
       }),
     }),
+  getVideoConfig: (token: string) =>
+    request<VideoConfig>("/api/v1/consultations/video-config", { token }),
   startConsultation: (token: string, appointmentId: string) =>
-    request<{ consultationId: string; roomId: string }>("/api/v1/consultations", {
+    request<ConsultationVideoJoin>("/api/v1/consultations", {
       method: "POST",
       token,
       body: JSON.stringify({ appointmentId }),
     }),
   joinConsultation: (token: string, id: string) =>
-    request("/api/v1/consultations/" + id + "/join", { method: "POST", token }),
-  completeConsultation: (token: string, id: string) =>
+    request<ConsultationVideoJoin>("/api/v1/consultations/" + id + "/join", {
+      method: "POST",
+      token,
+    }),
+  refreshLivekitToken: (token: string, id: string) =>
+    request<LivekitTokenRefresh>("/api/v1/consultations/" + id + "/livekit-token", {
+      method: "POST",
+      token,
+    }),
+  saveTranscriptSegment: (
+    token: string,
+    consultationId: string,
+    segment: {
+      speaker: string;
+      speakerRole: string;
+      text: string;
+      language: string;
+      source?: string;
+    }
+  ) =>
+    request<{ ok: boolean; segmentId: string }>(
+      `/api/v1/consultations/${consultationId}/segments`,
+      {
+        method: "POST",
+        token,
+        body: JSON.stringify(segment),
+      }
+    ),
+  transcribeAudioChunk: async (
+    token: string,
+    consultationId: string,
+    payload: {
+      audioBlob: Blob;
+      speaker: string;
+      speakerRole: string;
+      language: string;
+    }
+  ) => {
+    const formData = new FormData();
+    formData.append("audio", payload.audioBlob, "chunk.webm");
+    formData.append("speaker", payload.speaker);
+    formData.append("speakerRole", payload.speakerRole);
+    formData.append("language", payload.language);
+
+    const res = await fetch(
+      `${API}/api/v1/consultations/${consultationId}/transcribe-audio`,
+      {
+        method: "POST",
+        headers: { Authorization: `Bearer ${token}` },
+        body: formData,
+      }
+    );
+    const data = (await res.json().catch(() => ({}))) as {
+      error?: string;
+      detail?: string;
+      loading?: boolean;
+      text?: string;
+    };
+    if (res.status === 503 && data.detail?.includes("loading")) {
+      return { loading: true, text: "" };
+    }
+    if (!res.ok) {
+      return {
+        error: data.error || data.detail || "Transcription failed",
+        text: "",
+      };
+    }
+    return data;
+  },
+  finalizeConsultationTranscript: (
+    token: string,
+    consultationId: string,
+    meta: {
+      doctorName?: string;
+      patientName?: string;
+      language?: string;
+      manualNotes?: string;
+    }
+  ) =>
+    request<FinalizeTranscriptResult>(
+      `/api/v1/consultations/${consultationId}/finalize-transcript`,
+      {
+        method: "POST",
+        token,
+        body: JSON.stringify(meta),
+      }
+    ),
+  completeConsultation: (token: string, id: string, notes?: string) =>
     request("/api/v1/consultations/" + id + "/complete", {
       method: "POST",
       token,
-      body: JSON.stringify({ notes: "Cardiology follow-up — stable vitals." }),
+      body: JSON.stringify({ notes: notes || "Consultation completed." }),
     }),
   getPrescriptionByConsultation: (token: string, consultationId: string) =>
     request<{ prescription: CarePrescription | null }>(
@@ -321,6 +409,51 @@ export const api = {
       body: JSON.stringify({}),
     }),
 };
+
+export interface VideoConfig {
+  videoProvider: string;
+  livekitEnabled: boolean;
+  livekitUrl: string | null;
+  signalingUrl: string;
+  mediaMode: string;
+  audioOnlyFallback: boolean;
+}
+
+export interface ConsultationVideoJoin {
+  consultationId: string;
+  roomId: string;
+  status: string;
+  joinToken?: string;
+  videoProvider?: string;
+  livekitEnabled?: boolean;
+  livekitUrl?: string | null;
+  livekitToken?: string;
+  livekitRoom?: string;
+  participantIdentity?: string;
+  participantName?: string;
+}
+
+export interface LivekitTokenRefresh {
+  consultationId: string;
+  livekitToken: string;
+  livekitUrl: string;
+  livekitRoom: string;
+  participantIdentity: string;
+  participantName: string;
+}
+
+export interface FinalizeTranscriptResult {
+  consultationId: string;
+  summary?: {
+    overview?: string;
+    keyPoints?: string[];
+    recommendations?: string[];
+    disclaimer?: string;
+    aiPowered?: boolean;
+  };
+  transcript?: string;
+  segmentCount?: number;
+}
 
 export interface PharmacyOption {
   id: string;
