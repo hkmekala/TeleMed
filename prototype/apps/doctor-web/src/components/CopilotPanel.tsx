@@ -6,15 +6,35 @@ import {
   type CopilotStreamEvent,
 } from "../api";
 import { useApp } from "../context/AppContext";
+import { IntakeReportView } from "./IntakeReportView";
+import { formatIntakeReport } from "../lib/formatIntakeReport";
 
 interface CopilotPanelProps {
   appointmentId?: string;
   patientName?: string;
-  /** Optional opener label shown on the FAB. */
+  /** Optional pre-loaded report (avoids refetch). */
+  intakeReport?: string | null;
   label?: string;
 }
 
 const QUICK_ACTIONS: { id: string; label: string; prompt: string }[] = [
+  {
+    id: "diagnosis-rx",
+    label: "Diagnosis or prescription",
+    prompt: `Based on the full patient intake report and triage conversation in your context, provide an ADVISORY clinical recommendation for me to review before I sign off.
+
+Use this structure:
+
+**Working diagnosis (advisory):** [most likely diagnosis with brief reasoning]
+**Differential diagnoses:** [2–3 alternatives, one line each]
+**Suggested investigations:** [only if clinically indicated]
+**Suggested prescription (advisory only — requires my verification):**
+- [Drug] — dose, route, frequency, duration (one line per drug)
+**Important cautions:** [allergies, interactions, red flags, follow-up]
+**Disclaimer:** AI decision support only. Final diagnosis and prescribing are my responsibility as the licensed clinician.
+
+Frame every item as a suggestion for my professional judgment, not a final order.`,
+  },
   {
     id: "summarize",
     label: "Summarize case",
@@ -59,7 +79,12 @@ interface UIMessage extends CopilotMessage {
   error?: boolean;
 }
 
-export function CopilotPanel({ appointmentId, patientName, label }: CopilotPanelProps) {
+export function CopilotPanel({
+  appointmentId,
+  patientName,
+  intakeReport: intakeReportProp,
+  label,
+}: CopilotPanelProps) {
   const { token } = useApp();
   const [open, setOpen] = useState(false);
   const [messages, setMessages] = useState<UIMessage[]>([]);
@@ -68,8 +93,22 @@ export function CopilotPanel({ appointmentId, patientName, label }: CopilotPanel
   const [configured, setConfigured] = useState<boolean | null>(null);
   const [configError, setConfigError] = useState<string | null>(null);
   const [model, setModel] = useState<string | null>(null);
+  const [intakeReport, setIntakeReport] = useState<string | null>(intakeReportProp ?? null);
+  const [reportExpanded, setReportExpanded] = useState(true);
   const abortRef = useRef<AbortController | null>(null);
   const scrollRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (intakeReportProp != null) setIntakeReport(intakeReportProp);
+  }, [intakeReportProp]);
+
+  useEffect(() => {
+    if (!token || !open || !appointmentId || intakeReportProp != null) return;
+    api
+      .getAppointment(token, appointmentId)
+      .then((d) => setIntakeReport(formatIntakeReport(d.triage ?? undefined)))
+      .catch(() => setIntakeReport(null));
+  }, [token, open, appointmentId, intakeReportProp]);
 
   useEffect(() => {
     if (!token || !open || configured !== null) return;
@@ -216,11 +255,35 @@ export function CopilotPanel({ appointmentId, patientName, label }: CopilotPanel
             </div>
           )}
 
+          {intakeReport && (
+            <div className="copilot-intake-report">
+              <button
+                type="button"
+                className="copilot-intake-report-head"
+                onClick={() => setReportExpanded((v) => !v)}
+                aria-expanded={reportExpanded}
+              >
+                <strong>Patient intake report</strong>
+                <span className="copilot-intake-badge">From AI triage nurse</span>
+                <span className="copilot-intake-toggle">{reportExpanded ? "▾" : "▸"}</span>
+              </button>
+              {reportExpanded && (
+                <>
+                  <IntakeReportView report={intakeReport} compact />
+                  <p className="copilot-intake-disclaimer">
+                    Generated from the patient&apos;s triage conversation. Verify clinically before
+                    acting.
+                  </p>
+                </>
+              )}
+            </div>
+          )}
+
           {messages.length === 0 && configured !== false && (
             <div className="copilot-empty">
               <p className="sub">
-                Ask anything about this patient. Context (triage, notes, prescription) is loaded
-                automatically.
+                Ask anything about this patient. The intake report above is loaded from the
+                patient&apos;s triage chat; use quick actions or type your own question.
               </p>
               <div className="copilot-chips">
                 {QUICK_ACTIONS.map((qa) => (

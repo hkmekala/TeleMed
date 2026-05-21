@@ -198,14 +198,103 @@ export const api = {
       body: JSON.stringify(data),
     }),
   triageGreeting: () => request<{ message: string }>("/api/v1/triage/greeting"),
+  triageInfo: () =>
+    request<{ configured: boolean; model?: string; mode: string }>("/api/v1/triage/info"),
   triageChat: (token: string, symptoms: string[], message: string) =>
     request<{ reply: string }>("/api/v1/triage/chat", {
       method: "POST",
       token,
       body: JSON.stringify({ symptoms, message }),
     }),
-  triage: (token: string, symptoms: string[]) =>
-    request("/api/v1/triage", { method: "POST", token, body: JSON.stringify({ symptoms }) }),
+  triage: (token: string, symptoms: string[] = []) =>
+    request<{
+      assessmentId: string;
+      riskScore: number;
+      riskLevel: string;
+      recommendedSpecialty: string;
+      recommendedAction: string;
+      explanation: string;
+      clinicalReport?: string;
+      intakeData: Record<string, unknown>;
+    }>("/api/v1/triage", { method: "POST", token, body: JSON.stringify({ symptoms }) }),
+  /**
+   * Stream the AI triage assistant reply via SSE.
+   * `history` = conversation turns BEFORE the current user message.
+   * `message` = the current user message text.
+   * Returns an AbortController; call .abort() to cancel.
+   */
+  triageChatStream: (
+    token: string,
+    opts: {
+      message: string;
+      history: Array<{ role: "user" | "assistant"; content: string }>;
+      symptoms?: string[];
+    },
+    onDelta: (text: string) => void,
+    onDone: () => void,
+    onError: (msg: string) => void,
+    onReadyToAssess?: () => void
+  ): AbortController => {
+    const controller = new AbortController();
+    (async () => {
+      try {
+        const res = await fetch(`${API}/api/v1/triage/chat`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+          body: JSON.stringify({
+            message: opts.message,
+            history: opts.history,
+            symptoms: opts.symptoms ?? [],
+          }),
+          signal: controller.signal,
+        });
+        if (!res.ok || !res.body) {
+          const err = await res.json().catch(() => ({ error: res.statusText }));
+          onError((err as { error?: string }).error ?? "Stream failed");
+          return;
+        }
+        const reader = res.body.getReader();
+        const decoder = new TextDecoder();
+        let buffer = "";
+        let finished = false;
+        const finish = () => {
+          if (finished) return;
+          finished = true;
+          onDone();
+        };
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          buffer += decoder.decode(value, { stream: true });
+          const parts = buffer.split("\n\n");
+          buffer = parts.pop() ?? "";
+          for (const part of parts) {
+            const line = part.startsWith("data: ") ? part.slice(6) : part;
+            if (!line.trim()) continue;
+            try {
+              const evt = JSON.parse(line) as {
+                type: string;
+                text?: string;
+                message?: string;
+              };
+              if (evt.type === "delta" && evt.text) onDelta(evt.text);
+              else if (evt.type === "done") finish();
+              else if (evt.type === "ready_to_assess") onReadyToAssess?.();
+              else if (evt.type === "error") onError(evt.message ?? "Unknown error");
+            } catch {
+              // ignore malformed SSE frames
+            }
+          }
+        }
+        finish();
+      } catch (err) {
+        if ((err as Error).name !== "AbortError") {
+          onError(err instanceof Error ? err.message : "Stream error");
+        }
+      }
+    })();
+    return controller;
+  },
   getSlots: (token: string, specialty: string) =>
     request<{ slots: Array<Record<string, string>> }>(
       `/api/v1/appointments/slots?specialty=${encodeURIComponent(specialty)}`,

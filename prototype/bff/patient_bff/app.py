@@ -1,9 +1,10 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
+from typing import Literal
 
 from fastapi import Depends, FastAPI, Header, HTTPException
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, StreamingResponse, StreamingResponse
 from pydantic import BaseModel, Field
 import httpx
 
@@ -66,8 +67,22 @@ class ProfileBody(BaseModel):
 
 
 class TriageBody(BaseModel):
-    symptoms: list[str]
+    symptoms: list[str] = []
     message: str | None = None
+    history: list[dict] = []
+
+
+class TriageChatMessage(BaseModel):
+    role: Literal["user", "assistant"]
+    content: str = Field(min_length=1)
+
+
+class TriageChatAIBody(BaseModel):
+    messages: list[TriageChatMessage] = Field(min_length=1)
+
+
+class ConversationSaveBody(BaseModel):
+    messages: list[TriageChatMessage] = Field(min_length=1)
 
 
 class RoutePrescriptionBody(BaseModel):
@@ -388,17 +403,48 @@ async def triage_greeting():
     return await service_fetch(settings.ai_triage_service_url, "/api/v1/triage/greeting")
 
 
+@app.get("/api/v1/triage/info")
+async def triage_info():
+    return await service_fetch(settings.ai_triage_service_url, "/api/v1/triage/info")
+
+
 @app.post("/api/v1/triage/chat")
 async def triage_chat(body: TriageBody, token: str = Depends(_token)):
     if not body.message:
         raise HTTPException(400, "message required")
-    return await service_fetch(
-        settings.ai_triage_service_url,
-        "/api/v1/triage/chat",
-        method="POST",
-        json={"symptoms": body.symptoms, "message": body.message},
-        token=token,
-        tenant_id=settings.default_tenant_id,
+
+    async def relay():
+        async with httpx.AsyncClient(timeout=httpx.Timeout(120.0, read=120.0)) as client:
+            async with client.stream(
+                "POST",
+                f"{settings.ai_triage_service_url}/api/v1/triage/chat",
+                json={
+                    "symptoms": body.symptoms,
+                    "message": body.message,
+                    "history": body.history,
+                },
+                headers={
+                    "Authorization": f"Bearer {token}",
+                    "X-Tenant-ID": settings.default_tenant_id,
+                    "Accept": "text/event-stream",
+                },
+            ) as upstream:
+                if upstream.status_code >= 400:
+                    err_text = (await upstream.aread()).decode("utf-8", "ignore")
+                    yield f'data: {{"type":"error","message":{err_text!r}}}\n\n'.encode()
+                    return
+                async for chunk in upstream.aiter_raw():
+                    if chunk:
+                        yield chunk
+
+    return StreamingResponse(
+        relay(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no",
+        },
     )
 
 

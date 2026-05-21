@@ -15,6 +15,9 @@ x-api-env: &api-env
   DATABASE_URL: postgresql://${POSTGRES_USER:-medisphere}:${POSTGRES_PASSWORD:-medisphere}@postgres:5432/${POSTGRES_DB:-medisphere}
   JWT_SECRET: ${JWT_SECRET:-prototype-dev-secret}
   DEFAULT_TENANT_ID: ${DEFAULT_TENANT_ID:-demo-maldives}
+  ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+  ANTHROPIC_MODEL: ${ANTHROPIC_MODEL:-claude-sonnet-4-5}
+  ANTHROPIC_MAX_TOKENS: ${ANTHROPIC_MAX_TOKENS:-2048}
 
 x-bff-env: &bff-env
   <<: *api-env
@@ -225,9 +228,6 @@ services:
     build: *api-build
     environment:
       <<: *api-env
-      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
-      ANTHROPIC_MODEL: ${ANTHROPIC_MODEL:-claude-sonnet-4-5}
-      ANTHROPIC_MAX_TOKENS: ${ANTHROPIC_MAX_TOKENS:-2048}
     command:
       ["uvicorn", "services.clinical_copilot_service.app:app", "--host", "0.0.0.0", "--port", "4010"]
     ports:

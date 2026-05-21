@@ -2219,6 +2219,78 @@ html[data-theme="dark"] .badge-warn {
 }
 .copilot-input-actions .btn { padding: 0.4rem 0.95rem; font-size: 0.88rem; }
 
+.copilot-intake-report {
+  border-bottom: 1px solid var(--border, #e5e7eb);
+  background: #f8fafc;
+  max-height: 42vh;
+  overflow-y: auto;
+}
+.copilot-intake-report-head {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  width: 100%;
+  padding: 0.65rem 1rem;
+  border: none;
+  background: transparent;
+  cursor: pointer;
+  text-align: left;
+  font: inherit;
+}
+.copilot-intake-report-head strong { flex: 1; font-size: 0.88rem; }
+.copilot-intake-badge {
+  font-size: 0.68rem;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--primary);
+  background: rgba(99, 102, 241, 0.12);
+  padding: 0.15rem 0.45rem;
+  border-radius: 999px;
+}
+.copilot-intake-toggle { color: var(--muted, #64748b); font-size: 0.85rem; }
+.copilot-intake-disclaimer {
+  margin: 0;
+  padding: 0.5rem 1rem 0.75rem;
+  font-size: 0.75rem;
+  color: var(--muted, #64748b);
+  font-style: italic;
+}
+.copilot-intake-report .intake-report {
+  padding: 0 1rem 0.25rem;
+}
+
+.panel-intake-report {
+  border-left: 4px solid var(--primary);
+}
+.intake-report {
+  font-size: 0.9rem;
+  line-height: 1.55;
+}
+.intake-report-compact { font-size: 0.78rem; line-height: 1.45; }
+.intake-report-title {
+  margin: 0 0 0.65rem;
+  font-size: 1rem;
+  color: var(--primary);
+}
+.intake-report-row {
+  display: grid;
+  grid-template-columns: minmax(8rem, 34%) 1fr;
+  gap: 0.5rem 0.75rem;
+  padding: 0.45rem 0;
+  border-bottom: 1px solid rgba(0, 0, 0, 0.06);
+}
+.intake-report-label {
+  font-weight: 600;
+  color: var(--text, #1e293b);
+}
+.intake-report-value { color: var(--text-secondary, #475569); }
+.intake-report-bullet,
+.intake-report-line {
+  margin: 0.25rem 0;
+  color: var(--text-secondary, #475569);
+}
+.intake-report-spacer { height: 0.35rem; }
+
 html[data-theme="dark"] .copilot-panel { background: var(--surface); }
 html[data-theme="dark"] .copilot-msg-assistant .copilot-msg-body { background: rgba(99, 102, 241, 0.18); }
 html[data-theme="dark"] .copilot-alert { background: #422006; color: #fde68a; }

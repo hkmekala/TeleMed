@@ -64,6 +64,8 @@ export type ChatMessage = {
   id: string;
   role: "assistant" | "user";
   text: string;
+  streaming?: boolean;
+  isGreeting?: boolean;
 };
 
 export function newMessageId(): string {

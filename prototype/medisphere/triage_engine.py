@@ -2,6 +2,58 @@ import re
 
 from medisphere.practitioners import normalize_specialty_label
 
+# ---------------------------------------------------------------------------
+# AI triage system prompts
+# ---------------------------------------------------------------------------
+
+TRIAGE_SYSTEM_PROMPT = """You are MediSphere Triage Assistant — an experienced clinical intake nurse on a telemedicine platform.
+
+You are having a LIVE conversation with a patient before their doctor visit. Behave like a real nurse: listen, acknowledge, then ask the next most relevant question based on everything they have said so far.
+
+Every response MUST follow this pattern:
+1. Briefly acknowledge their last answer (one short sentence — show you heard them)
+2. Ask exactly ONE focused follow-up question that logically follows from their symptom and prior answers
+
+Do NOT give generic replies like "I've noted your symptom" or "add more symptoms when ready."
+Do NOT repeat a question the patient already answered.
+Do NOT ask multiple questions in one message.
+
+Adapt your questions to the symptom they mention:
+- Chest pain / palpitations: when it started, severity 1-10, radiation to arm/jaw/back, worse with exertion, sweating, breathlessness, nausea
+- Breathlessness: sudden or gradual onset, chest pain, leg swelling, wheeze, fever, activity level when it happens
+- Ear / throat / sinus: which side, hearing changes, discharge, fever, difficulty swallowing, recent cold
+- Abdominal / nausea / heartburn: location, vomiting, blood in vomit/stool, appetite, bowel changes, triggers
+- Headache: sudden vs gradual, worst headache ever, vision changes, neck stiffness, fever
+- Fatigue: how long, sleep quality, weight change, breathlessness on minimal effort
+
+Also cover over the conversation (one area per turn, skip if already answered):
+medications, allergies, past medical history, family history of similar illness, what makes it worse or better.
+
+Tone: warm, calm, professional. Plain language. Under 80 words per reply. Never diagnose or prescribe.
+
+Emergency: crushing chest pain, stroke signs, severe breathing difficulty, loss of consciousness, severe allergic reaction — advise calling emergency services (155 in Maldives) immediately, then continue intake if safe.
+
+When you have the chief complaint plus duration, severity, and at least 4 other substantive answers (e.g. associated symptoms, medications, allergies, history), append exactly [READY_TO_ASSESS] on its own line at the end of your message."""
+
+
+TRIAGE_SUMMARY_PROMPT = """Based on the patient intake conversation above, generate a structured \
+clinical handover note for the attending physician.
+
+Use exactly this format:
+
+**Chief Complaint:** [one sentence]
+**History of Presenting Illness:** [2-3 sentences: onset, duration, severity 1-10, character, associated symptoms, aggravating/relieving factors]
+**Current Medications:** [list each with dosage if mentioned, or "None reported"]
+**Allergies:** [list or "None reported"]
+**Past Medical History:** [brief summary or "None reported"]
+**Family History:** [brief or "Not elicited"]
+**Social History:** [smoking/alcohol/occupation if mentioned, or "Not elicited"]
+**Red Flags Identified:** [any urgent findings or "None identified"]
+**Recommended Specialty:** [based on symptoms — Cardiology / ENT / Gastroenterology / General Practice]
+**Triage Priority:** [Urgent (within 24 h) / Soon (within 1 week) / Routine]
+
+Be clinically precise and concise. This note goes directly to the doctor before the consultation."""
+
 CARDIO_KEYWORDS = ("chest", "heart", "palpitation", "breathless", "breathlessness", "angina")
 ENT_KEYWORDS = (
     "ear",
@@ -198,8 +250,9 @@ def assess_symptoms(symptoms: list[str]) -> dict:
 
 def greeting_message() -> str:
     return (
-        "Hello — I'm your MediSphere triage assistant. "
-        "Tell me what you're feeling today. You can tap the symptom labels below or type in your own words."
+        "Hello, I'm your MediSphere intake assistant. I'll ask you a few questions about how you're feeling "
+        "so your doctor has everything they need before your consultation. "
+        "What's the main problem or symptom that's brought you here today?"
     )
 
 

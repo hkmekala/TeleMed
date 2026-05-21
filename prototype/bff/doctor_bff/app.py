@@ -145,12 +145,7 @@ async def schedule(token: str = Depends(_token)):
             token=token,
             tenant_id=settings.default_tenant_id,
         )
-        triage_wrap = await service_fetch(
-            settings.ai_triage_service_url,
-            f"/api/v1/triage/patient/{appt['patientId']}/latest",
-            token=token,
-            tenant_id=settings.default_tenant_id,
-        )
+        triage_wrap = await _fetch_triage_optional(appt["patientId"], token)
         consultation = consult_wrap.get("consultation")
         rx_wrap: dict = {"prescription": None}
         if consultation and consultation.get("id"):
@@ -218,12 +213,7 @@ async def appointment_detail(appointment_id: str, token: str = Depends(_token)):
         token=token,
         tenant_id=settings.default_tenant_id,
     )
-    triage_wrap = await service_fetch(
-        settings.ai_triage_service_url,
-        f"/api/v1/triage/patient/{appt['patientId']}/latest",
-        token=token,
-        tenant_id=settings.default_tenant_id,
-    )
+    triage_wrap = await _fetch_triage_optional(appt["patientId"], token)
     consultation = consult_wrap.get("consultation")
     prescription = None
     delivery = None
@@ -474,17 +464,70 @@ def _format_patient_context(
     if triage:
         symptoms = triage.get("symptoms") or []
         result = triage.get("result") or {}
+        intake = triage.get("intakeData") or {}
+        chat_transcript = triage.get("chatTranscript") or []
+
         lines.append("")
         lines.append("### AI triage assessment")
-        lines.append(f"- Reported symptoms: {', '.join(symptoms) if symptoms else '—'}")
         lines.append(f"- Risk level: {result.get('riskLevel', '—')} (score {result.get('riskScore', '—')})")
         lines.append(f"- Recommended specialty: {result.get('recommendedSpecialty', '—')}")
         if result.get("recommendedAction"):
             lines.append(f"- Recommended action: {result['recommendedAction']}")
+        clinical_report = result.get("clinicalReport")
+        if clinical_report:
+            lines.append("")
+            lines.append("### Patient intake report (AI triage nurse)")
+            for report_line in str(clinical_report).splitlines():
+                if report_line.strip():
+                    lines.append(report_line)
+        elif result.get("explanation"):
+            lines.append(f"- Clinical summary: {result['explanation']}")
+        elif symptoms:
+            lines.append(f"- Reported symptoms: {', '.join(symptoms)}")
+
+        if intake:
+            lines.append("")
+            lines.append("### Patient intake (collected by AI triage nurse)")
+            if intake.get("chiefComplaint"):
+                lines.append(f"- Chief complaint: {intake['chiefComplaint']}")
+            if intake.get("duration"):
+                lines.append(f"- Duration: {intake['duration']}")
+            if intake.get("severity"):
+                lines.append(f"- Severity: {intake['severity']}")
+            if intake.get("character"):
+                lines.append(f"- Character: {intake['character']}")
+            assoc = intake.get("associatedSymptoms") or []
+            if assoc:
+                lines.append(f"- Associated symptoms: {', '.join(assoc)}")
+            meds = intake.get("currentMedications") or []
+            if meds:
+                lines.append(f"- Current medications: {', '.join(meds)}")
+            allergies = intake.get("allergies") or []
+            if allergies:
+                lines.append(f"- Allergies: {', '.join(allergies)}")
+            hx = intake.get("medicalHistory") or []
+            if hx:
+                lines.append(f"- Medical history: {', '.join(hx)}")
+            fhx = intake.get("familyHistory") or []
+            if fhx:
+                lines.append(f"- Family history: {', '.join(fhx)}")
+            if intake.get("aggravatingFactors"):
+                lines.append(f"- Aggravating factors: {intake['aggravatingFactors']}")
+            if intake.get("relievingFactors"):
+                lines.append(f"- Relieving factors: {intake['relievingFactors']}")
+
+        if chat_transcript:
+            lines.append("")
+            lines.append("### Patient–triage conversation transcript")
+            for turn in chat_transcript:
+                role_label = "Patient" if turn.get("role") == "user" else "Triage AI"
+                content = str(turn.get("content", "")).strip()
+                if content:
+                    lines.append(f"**{role_label}:** {content}")
     else:
         lines.append("")
         lines.append("### AI triage assessment")
-        lines.append("- No triage on file.")
+        lines.append("- No triage or intake on file.")
 
     if consultation:
         lines.append("")
@@ -511,6 +554,19 @@ def _format_patient_context(
     return "\n".join(lines)
 
 
+async def _fetch_triage_optional(patient_id: str, token: str) -> dict:
+    """Fetch latest triage assessment + conversation for a patient."""
+    try:
+        return await service_fetch(
+            settings.ai_triage_service_url,
+            f"/api/v1/triage/patient/{patient_id}/latest",
+            token=token,
+            tenant_id=settings.default_tenant_id,
+        )
+    except RuntimeError:
+        return {}
+
+
 async def _build_appointment_context(appointment_id: str, token: str) -> str:
     """Reassemble visit context (cheaper subset of appointment_detail, no delivery)."""
     appt = await service_fetch(
@@ -531,12 +587,7 @@ async def _build_appointment_context(appointment_id: str, token: str) -> str:
         token=token,
         tenant_id=settings.default_tenant_id,
     )
-    triage_wrap = await service_fetch(
-        settings.ai_triage_service_url,
-        f"/api/v1/triage/patient/{appt['patientId']}/latest",
-        token=token,
-        tenant_id=settings.default_tenant_id,
-    )
+    triage_wrap = await _fetch_triage_optional(appt["patientId"], token)
     consultation = consult_wrap.get("consultation")
     prescription = None
     if consultation and consultation.get("id"):
@@ -551,7 +602,11 @@ async def _build_appointment_context(appointment_id: str, token: str) -> str:
         except RuntimeError:
             prescription = None
     return _format_patient_context(
-        appt, patient, triage_wrap.get("assessment"), consultation, prescription
+        appt,
+        patient,
+        triage_wrap.get("assessment"),
+        consultation,
+        prescription,
     )
 
 

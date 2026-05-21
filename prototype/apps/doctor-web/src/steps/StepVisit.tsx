@@ -6,7 +6,9 @@ import { useApp } from "../context/AppContext";
 
 import { AppointmentId } from "../components/AppointmentId";
 import { CopilotPanel } from "../components/CopilotPanel";
+import { IntakeReportView } from "../components/IntakeReportView";
 import { PrescriptionTrackingId } from "../components/PrescriptionTrackingId";
+import { formatIntakeReport } from "../lib/formatIntakeReport";
 import { visitStatusClass, visitStatusLabel } from "../lib/visitStatus";
 
 
@@ -70,8 +72,8 @@ export function StepVisit() {
 
 
   const triage = detail.triage;
-
   const result = (triage?.result ?? {}) as Record<string, unknown>;
+  const intakeReport = formatIntakeReport(triage ?? undefined);
 
   const statusKey = visit.visitStatus ?? detail.appointment.status ?? "booked";
 
@@ -237,30 +239,24 @@ export function StepVisit() {
 
         <>
 
-          {triage ? (
-
-            <div className="panel">
-
-              <h3>AI triage summary</h3>
-
-              <p className="sub">Symptoms: {(triage.symptoms as string[]).join(", ")}</p>
-
-              <ul className="meds">
-
-                <li>Risk: {String(result.riskLevel ?? "—")} (score {String(result.riskScore ?? "—")})</li>
-
-                <li>Recommended: {String(result.recommendedSpecialty ?? "—")}</li>
-
-                <li>{String(result.recommendedAction ?? "")}</li>
-
-              </ul>
-
+          {intakeReport ? (
+            <div className="panel panel-intake-report">
+              <h3>Patient intake report</h3>
+              <p className="sub hint">Summarised from the patient&apos;s AI triage conversation before this visit.</p>
+              <IntakeReportView report={intakeReport} />
             </div>
-
+          ) : triage ? (
+            <div className="panel">
+              <h3>AI triage summary</h3>
+              <p className="sub">Symptoms: {(triage.symptoms as string[]).join(", ")}</p>
+              <ul className="meds">
+                <li>Risk: {String(result.riskLevel ?? "—")} (score {String(result.riskScore ?? "—")})</li>
+                <li>Recommended: {String(result.recommendedSpecialty ?? "—")}</li>
+                <li>{String(result.recommendedAction ?? "")}</li>
+              </ul>
+            </div>
           ) : (
-
             <p className="sub">No triage assessment on file.</p>
-
           )}
 
 
@@ -300,6 +296,7 @@ export function StepVisit() {
       <CopilotPanel
         appointmentId={visit.appointmentId ?? detail.appointment.id}
         patientName={detail.patient.fullName}
+        intakeReport={intakeReport}
       />
 
     </section>

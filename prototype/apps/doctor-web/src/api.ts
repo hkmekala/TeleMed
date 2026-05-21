@@ -87,6 +87,9 @@ export interface ScheduleAppointment {
   triage?: {
     symptoms: string[];
     result: Record<string, unknown>;
+    intakeData?: Record<string, unknown>;
+    chatTranscript?: Array<{ role: string; content: string }>;
+    createdAt?: string;
   } | null;
 }
 
