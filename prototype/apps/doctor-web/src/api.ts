@@ -130,6 +130,44 @@ export const api = {
     }),
   joinConsultation: (token: string, consultationId: string) =>
     request("/api/v1/consultations/" + consultationId + "/join", { method: "POST", token }),
+  sendSignal: (
+    token: string,
+    consultationId: string,
+    signal: { sender: "patient" | "doctor"; type: string; payload: unknown }
+  ) =>
+    request(`/api/v1/consultations/${encodeURIComponent(consultationId)}/signals`, {
+      method: "POST",
+      token,
+      body: JSON.stringify(signal),
+    }),
+  getSignals: (token: string, consultationId: string, after: number) =>
+    request<{
+      signals: Array<{
+        id: number;
+        sender: "patient" | "doctor";
+        type: "offer" | "answer" | "ice";
+        payload: RTCSessionDescriptionInit | RTCIceCandidateInit;
+      }>;
+    }>(`/api/v1/consultations/${encodeURIComponent(consultationId)}/signals?after=${after}`, {
+      token,
+    }),
+  createTranscript: (
+    token: string,
+    consultationId: string,
+    payload: {
+      provider: string;
+      language: string;
+      text?: string;
+      audioMimeType?: string;
+      audioSizeBytes?: number;
+      status: string;
+    }
+  ) =>
+    request(`/api/v1/consultations/${encodeURIComponent(consultationId)}/transcripts`, {
+      method: "POST",
+      token,
+      body: JSON.stringify(payload),
+    }),
   completeConsultation: (token: string, consultationId: string, notes: string) =>
     request("/api/v1/consultations/" + consultationId + "/complete", {
       method: "POST",

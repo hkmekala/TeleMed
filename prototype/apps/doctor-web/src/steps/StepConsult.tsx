@@ -2,6 +2,7 @@ import { useState } from "react";
 import { api } from "../api";
 import { AppointmentId } from "../components/AppointmentId";
 import { useApp } from "../context/AppContext";
+import { usePeerConsultation } from "../hooks/usePeerConsultation";
 
 export function StepConsult() {
   const { token, visit, setVisit, setStep, setError, clearError, error } = useApp();
@@ -12,6 +13,7 @@ export function StepConsult() {
   );
   const [phase, setPhase] = useState<"idle" | "live">("idle");
   const [busy, setBusy] = useState(false);
+  const call = usePeerConsultation(api, token, consultationId, "doctor");
 
   async function start() {
     if (!token || !visit.appointmentId) return;
@@ -33,6 +35,7 @@ export function StepConsult() {
 
   function endCall() {
     if (!consultationId) return;
+    call.stop();
     setVisit({ consultationId, notes });
     setStep("prescribe");
   }
@@ -50,11 +53,40 @@ export function StepConsult() {
       )}
       {phase === "live" && (
         <>
-          <div className="video-mock">
-            Live · Room {roomId?.slice(0, 12)}…
-            <br />
-            <small>Clinical notes captured on next step</small>
+          <div className="video-grid" aria-label="Peer to peer video consultation">
+            <div className="video-tile">
+              <video ref={call.remoteVideoRef} autoPlay playsInline />
+              <span>Patient</span>
+            </div>
+            <div className="video-tile video-tile-self">
+              <video ref={call.localVideoRef} autoPlay muted playsInline />
+              <span>You</span>
+            </div>
           </div>
+          <div className="call-status">
+            <strong>{call.status === "idle" ? "Room ready" : call.status}</strong>
+            <span>Room {roomId?.slice(0, 12)} · browser-to-browser media · STUN assisted</span>
+          </div>
+          {call.error ? <div className="alert">{call.error}</div> : null}
+          {call.transcript || call.recording || call.audioBytes ? (
+            <div className="transcript-panel">
+              <strong>Transcript capture</strong>
+              <p>
+                {call.recording
+                  ? "Recording audio for STT provider handoff"
+                  : `Captured ${Math.round(call.audioBytes / 1024)} KB of audio`}
+              </p>
+              {call.transcript ? <p className="transcript-text">{call.transcript}</p> : null}
+            </div>
+          ) : null}
+          <button
+            type="button"
+            className="btn btn-secondary"
+            disabled={busy || call.status === "connecting" || call.status === "live"}
+            onClick={call.start}
+          >
+            Start camera & mic
+          </button>
           <label htmlFor="notes">Consultation notes</label>
           <textarea id="notes" value={notes} onChange={(e) => setNotes(e.target.value)} />
           <div className="btn-row">

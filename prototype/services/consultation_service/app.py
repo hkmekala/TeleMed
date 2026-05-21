@@ -1,11 +1,12 @@
 from __future__ import annotations
 
 import os
+import json
 from contextlib import asynccontextmanager
 from uuid import uuid4
 
 from fastapi import Depends, FastAPI, HTTPException
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from medisphere.app_factory import create_app
 from medisphere.auth import require_auth, require_roles
@@ -23,6 +24,36 @@ CREATE TABLE IF NOT EXISTS consultations (
   notes TEXT,
   started_at TIMESTAMPTZ,
   completed_at TIMESTAMPTZ,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS consultation_signals (
+  id BIGSERIAL PRIMARY KEY,
+  tenant_id TEXT NOT NULL,
+  consultation_id UUID NOT NULL REFERENCES consultations(id) ON DELETE CASCADE,
+  room_id TEXT NOT NULL,
+  sender TEXT NOT NULL,
+  signal_type TEXT NOT NULL,
+  payload JSONB NOT NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS consultation_signals_room_idx
+  ON consultation_signals (tenant_id, room_id, id);
+
+CREATE TABLE IF NOT EXISTS consultation_transcripts (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  tenant_id TEXT NOT NULL,
+  consultation_id UUID NOT NULL REFERENCES consultations(id) ON DELETE CASCADE,
+  appointment_id UUID NOT NULL,
+  created_by TEXT NOT NULL,
+  provider TEXT NOT NULL,
+  language TEXT NOT NULL DEFAULT 'en',
+  status TEXT NOT NULL DEFAULT 'captured',
+  text TEXT,
+  audio_mime_type TEXT,
+  audio_size_bytes INTEGER,
+  external_job_id TEXT,
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 """
@@ -44,6 +75,44 @@ class ConsultationCreate(BaseModel):
 
 class ConsultationComplete(BaseModel):
     notes: str | None = None
+
+
+class SignalCreate(BaseModel):
+    sender: str = Field(pattern="^(patient|doctor)$")
+    type: str
+    payload: dict
+
+
+class TranscriptCreate(BaseModel):
+    provider: str = "browser-speech"
+    language: str = "en"
+    text: str | None = None
+    audioMimeType: str | None = None
+    audioSizeBytes: int | None = None
+    externalJobId: str | None = None
+    status: str = "captured"
+
+
+def _sender_from_auth(auth: dict) -> str:
+    return "doctor" if "doctor" in (auth.get("roles") or []) else "patient"
+
+
+async def _consultation_for_room(room_id: str, tenant_id: str):
+    pool = await get_pool()
+    row = await pool.fetchrow(
+        """
+        SELECT id, appointment_id
+        FROM consultations
+        WHERE room_id = $1 AND tenant_id = $2
+        ORDER BY created_at DESC
+        LIMIT 1
+        """,
+        room_id,
+        tenant_id,
+    )
+    if not row:
+        raise HTTPException(404, "Consultation room not found")
+    return row
 
 
 @app.post("/api/v1/consultations")
@@ -94,6 +163,171 @@ async def create_consultation(body: ConsultationCreate, auth: dict = Depends(req
         "status": "waiting",
         "signalingUrl": os.getenv("SIGNALING_URL", "wss://localhost/signaling"),
         "turnConfigured": True,
+    }
+
+
+@app.post("/api/v1/consultations/{consultation_id}/signals")
+async def create_signal(
+    consultation_id: str,
+    body: SignalCreate,
+    auth: dict = Depends(require_auth),
+):
+    pool = await get_pool()
+    consultation = await pool.fetchrow(
+        """
+        SELECT id, room_id
+        FROM consultations
+        WHERE id = $1::uuid AND tenant_id = $2
+        """,
+        consultation_id,
+        auth["tenantId"],
+    )
+    if not consultation:
+        raise HTTPException(404, "Consultation not found")
+    sender = _sender_from_auth(auth)
+    if body.sender != sender:
+        raise HTTPException(403, "Signal sender does not match authenticated role")
+    row = await pool.fetchrow(
+        """
+        INSERT INTO consultation_signals (
+          tenant_id, consultation_id, room_id, sender, signal_type, payload
+        ) VALUES ($1, $2::uuid, $3, $4, $5, $6::jsonb)
+        RETURNING id, created_at
+        """,
+        auth["tenantId"],
+        consultation_id,
+        consultation["room_id"],
+        sender,
+        body.type,
+        json.dumps(body.payload),
+    )
+    return {"id": row["id"], "createdAt": row["created_at"].isoformat()}
+
+
+@app.get("/api/v1/consultations/{consultation_id}/signals")
+async def list_signals(
+    consultation_id: str,
+    after: int = 0,
+    auth: dict = Depends(require_auth),
+):
+    pool = await get_pool()
+    consultation = await pool.fetchrow(
+        """
+        SELECT id
+        FROM consultations
+        WHERE id = $1::uuid AND tenant_id = $2
+        """,
+        consultation_id,
+        auth["tenantId"],
+    )
+    if not consultation:
+        raise HTTPException(404, "Consultation not found")
+    role = _sender_from_auth(auth)
+    rows = await pool.fetch(
+        """
+        SELECT id, sender, signal_type, payload, created_at
+        FROM consultation_signals
+        WHERE consultation_id = $1::uuid
+          AND tenant_id = $2
+          AND id > $3
+          AND sender <> $4
+        ORDER BY id ASC
+        LIMIT 100
+        """,
+        consultation_id,
+        auth["tenantId"],
+        after,
+        role,
+    )
+    return {
+        "signals": [
+            {
+                "id": r["id"],
+                "sender": r["sender"],
+                "type": r["signal_type"],
+                "payload": r["payload"],
+                "createdAt": r["created_at"].isoformat(),
+            }
+            for r in rows
+        ]
+    }
+
+
+@app.post("/api/v1/consultations/{consultation_id}/transcripts")
+async def create_transcript(
+    consultation_id: str,
+    body: TranscriptCreate,
+    auth: dict = Depends(require_auth),
+):
+    pool = await get_pool()
+    consultation = await pool.fetchrow(
+        """
+        SELECT id, appointment_id
+        FROM consultations
+        WHERE id = $1::uuid AND tenant_id = $2
+        """,
+        consultation_id,
+        auth["tenantId"],
+    )
+    if not consultation:
+        raise HTTPException(404, "Consultation not found")
+    row = await pool.fetchrow(
+        """
+        INSERT INTO consultation_transcripts (
+          tenant_id, consultation_id, appointment_id, created_by, provider, language,
+          status, text, audio_mime_type, audio_size_bytes, external_job_id
+        ) VALUES ($1, $2::uuid, $3::uuid, $4, $5, $6, $7, $8, $9, $10, $11)
+        RETURNING id, created_at
+        """,
+        auth["tenantId"],
+        consultation_id,
+        consultation["appointment_id"],
+        _sender_from_auth(auth),
+        body.provider,
+        body.language,
+        body.status,
+        body.text,
+        body.audioMimeType,
+        body.audioSizeBytes,
+        body.externalJobId,
+    )
+    return {
+        "transcriptId": str(row["id"]),
+        "status": body.status,
+        "createdAt": row["created_at"].isoformat(),
+    }
+
+
+@app.get("/api/v1/consultations/{consultation_id}/transcripts")
+async def list_transcripts(consultation_id: str, auth: dict = Depends(require_auth)):
+    pool = await get_pool()
+    rows = await pool.fetch(
+        """
+        SELECT id, created_by, provider, language, status, text,
+               audio_mime_type, audio_size_bytes, external_job_id, created_at
+        FROM consultation_transcripts
+        WHERE consultation_id = $1::uuid AND tenant_id = $2
+        ORDER BY created_at DESC
+        """,
+        consultation_id,
+        auth["tenantId"],
+    )
+    return {
+        "transcripts": [
+            {
+                "id": str(r["id"]),
+                "createdBy": r["created_by"],
+                "provider": r["provider"],
+                "language": r["language"],
+                "status": r["status"],
+                "text": r["text"],
+                "audioMimeType": r["audio_mime_type"],
+                "audioSizeBytes": r["audio_size_bytes"],
+                "externalJobId": r["external_job_id"],
+                "createdAt": r["created_at"].isoformat(),
+            }
+            for r in rows
+        ]
     }
 
 

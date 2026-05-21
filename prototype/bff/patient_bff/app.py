@@ -473,6 +473,56 @@ async def complete_consultation(
     )
 
 
+@app.post("/api/v1/consultations/{consultation_id}/signals")
+async def create_consultation_signal(
+    consultation_id: str, payload: dict, token: str = Depends(_token)
+):
+    return await service_fetch(
+        settings.consultation_service_url,
+        f"/api/v1/consultations/{consultation_id}/signals",
+        method="POST",
+        json=payload,
+        token=token,
+        tenant_id=settings.default_tenant_id,
+    )
+
+
+@app.get("/api/v1/consultations/{consultation_id}/signals")
+async def list_consultation_signals(
+    consultation_id: str, after: int = 0, token: str = Depends(_token)
+):
+    return await service_fetch(
+        settings.consultation_service_url,
+        f"/api/v1/consultations/{consultation_id}/signals?after={after}",
+        token=token,
+        tenant_id=settings.default_tenant_id,
+    )
+
+
+@app.post("/api/v1/consultations/{consultation_id}/transcripts")
+async def create_consultation_transcript(
+    consultation_id: str, payload: dict, token: str = Depends(_token)
+):
+    return await service_fetch(
+        settings.consultation_service_url,
+        f"/api/v1/consultations/{consultation_id}/transcripts",
+        method="POST",
+        json=payload,
+        token=token,
+        tenant_id=settings.default_tenant_id,
+    )
+
+
+@app.get("/api/v1/consultations/{consultation_id}/transcripts")
+async def list_consultation_transcripts(consultation_id: str, token: str = Depends(_token)):
+    return await service_fetch(
+        settings.consultation_service_url,
+        f"/api/v1/consultations/{consultation_id}/transcripts",
+        token=token,
+        tenant_id=settings.default_tenant_id,
+    )
+
+
 @app.get("/api/v1/prescriptions/by-tracking/{tracking_id}")
 async def prescription_by_tracking(tracking_id: str, token: str = Depends(_token)):
     from urllib.parse import quote
